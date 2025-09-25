@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { LaneData, TrafficLightState } from "./TrafficDashboard";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -13,6 +13,23 @@ interface LaneControlProps {
 
 export const LaneControl = ({ lane, onManualOverride, disabled = false, orientation }: LaneControlProps) => {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [displayTime, setDisplayTime] = useState(lane.timeRemaining);
+
+  // Update display time when lane time changes
+  useEffect(() => {
+    setDisplayTime(lane.timeRemaining);
+  }, [lane.timeRemaining]);
+
+  // Countdown effect for smoother timer display
+  useEffect(() => {
+    if (displayTime > 0) {
+      const timer = setTimeout(() => {
+        setDisplayTime(prev => Math.max(0, prev - 1));
+      }, 1000);
+      
+      return () => clearTimeout(timer);
+    }
+  }, [displayTime]);
 
   const getLaneIcon = () => {
     switch (lane.type) {
@@ -31,7 +48,7 @@ export const LaneControl = ({ lane, onManualOverride, disabled = false, orientat
     }
   };
 
-  const progressValue = ((lane.maxTime - lane.timeRemaining) / lane.maxTime) * 100;
+  const progressValue = ((lane.maxTime - displayTime) / lane.maxTime) * 100;
 
   return (
     <div 
@@ -51,14 +68,20 @@ export const LaneControl = ({ lane, onManualOverride, disabled = false, orientat
         
         {/* Traffic Light */}
         <div className="flex items-center gap-1">
-          <div className={`traffic-light ${
-            lane.currentLight === "red" ? "traffic-light-red" : "traffic-light-inactive"
+          <div className={`w-3 h-3 rounded-full border ${
+            lane.currentLight === "red" 
+              ? "bg-red-500 border-red-600 shadow-lg shadow-red-500/50 animate-pulse" 
+              : "bg-gray-300 border-gray-400"
           }`}></div>
-          <div className={`traffic-light ${
-            lane.currentLight === "yellow" ? "traffic-light-yellow" : "traffic-light-inactive"
+          <div className={`w-3 h-3 rounded-full border ${
+            lane.currentLight === "yellow" 
+              ? "bg-yellow-500 border-yellow-600 shadow-lg shadow-yellow-500/50 animate-pulse" 
+              : "bg-gray-300 border-gray-400"
           }`}></div>
-          <div className={`traffic-light ${
-            lane.currentLight === "green" ? "traffic-light-green" : "traffic-light-inactive"
+          <div className={`w-3 h-3 rounded-full border ${
+            lane.currentLight === "green" 
+              ? "bg-green-500 border-green-600 shadow-lg shadow-green-500/50 animate-pulse" 
+              : "bg-gray-300 border-gray-400"
           }`}></div>
         </div>
       </div>
@@ -73,7 +96,10 @@ export const LaneControl = ({ lane, onManualOverride, disabled = false, orientat
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="text-xs text-muted-foreground">Time Remaining</span>
-          <span className="text-sm font-mono text-foreground">{lane.timeRemaining}s</span>
+          <span className={`text-sm font-mono font-bold ${
+            displayTime <= 10 ? 'text-red-500 animate-pulse' : 
+            displayTime <= 20 ? 'text-yellow-500' : 'text-foreground'
+          }`}>{displayTime}s</span>
         </div>
         
         <Progress 

@@ -8,9 +8,8 @@ import requests
 import json
 import time
 import random
-from datetime import datetime, timedelta
-from typing import Dict, List, Any
-import threading
+from datetime import datetime
+from typing import Dict, Any
 
 # Configuration
 BACKEND_URL = "http://localhost:8000"
@@ -24,7 +23,6 @@ class TrafficSimulator:
         self.signal_phases = ["north", "south", "east", "west"]  # Simple 4-phase cycle
         self.current_phase = 0
         self.phase_duration = 30  # seconds per phase
-        self.phase_timer = self.phase_duration
         
         # Initial lane states
         self.lanes = {
@@ -39,7 +37,7 @@ class TrafficSimulator:
                 "queue_length": 3
             },
             "s-straight": {
-                "direction": "south", 
+                "direction": "south",
                 "type": "straight",
                 "current_light": "red",
                 "time_remaining": 35,
@@ -51,7 +49,7 @@ class TrafficSimulator:
             "e-straight": {
                 "direction": "east",
                 "type": "straight",
-                "current_light": "red", 
+                "current_light": "red",
                 "time_remaining": 15,
                 "max_time": 45,
                 "vehicle_count": 15,
@@ -62,7 +60,7 @@ class TrafficSimulator:
                 "direction": "west",
                 "type": "straight",
                 "current_light": "red",
-                "time_remaining": 20, 
+                "time_remaining": 20,
                 "max_time": 45,
                 "vehicle_count": 9,
                 "avg_speed": 22.1,
@@ -78,17 +76,13 @@ class TrafficSimulator:
 
     def simulate_ai_decision(self) -> Dict[str, Any]:
         """Simulate AI/ML model making traffic signal decisions"""
-        
-        # Simple AI logic: prioritize direction with most vehicles
         max_vehicles = 0
         priority_direction = None
-        
         for lane_id, lane_data in self.lanes.items():
             if lane_data["vehicle_count"] > max_vehicles:
                 max_vehicles = lane_data["vehicle_count"]
                 priority_direction = lane_data["direction"]
         
-        # Update signal states based on AI decision
         for lane_id, lane_data in self.lanes.items():
             if lane_data["direction"] == priority_direction:
                 lane_data["current_light"] = "green"
@@ -97,20 +91,17 @@ class TrafficSimulator:
                 lane_data["current_light"] = "red"
                 lane_data["time_remaining"] = random.randint(15, 45)
             
-            # Simulate vehicle flow changes
+            # Simulate vehicle flow
             if lane_data["current_light"] == "green":
-                # Vehicles moving, reduce count
                 lane_data["vehicle_count"] = max(0, lane_data["vehicle_count"] - random.randint(1, 3))
                 lane_data["avg_speed"] = random.uniform(25, 35)
                 lane_data["queue_length"] = max(0, lane_data["queue_length"] - 1)
             else:
-                # Vehicles accumulating
                 lane_data["vehicle_count"] += random.randint(0, 2)
                 lane_data["avg_speed"] = random.uniform(5, 20)
                 lane_data["queue_length"] += random.randint(0, 1)
-                
-            # Decrease timer
-            lane_data["time_remaining"] = max(0, lane_data["time_remaining"] - 2)
+            
+            lane_data["time_remaining"] = max(0, lane_data["time_remaining"] - UPDATE_INTERVAL)
         
         return {
             "ai_decision": f"Priority given to {priority_direction} direction",
@@ -121,15 +112,11 @@ class TrafficSimulator:
 
     def generate_live_metrics(self) -> Dict[str, Any]:
         """Generate live metrics data"""
-        
-        # Calculate aggregated metrics
         total_vehicles = sum(lane["vehicle_count"] for lane in self.lanes.values())
         avg_wait_time = sum(lane["time_remaining"] for lane in self.lanes.values()) / len(self.lanes)
         avg_speed = sum(lane["avg_speed"] for lane in self.lanes.values()) / len(self.lanes)
-        
-        # Environmental calculations (simulated)
-        fuel_saved = total_vehicles * random.uniform(0.1, 0.3)  # liters
-        co2_saved = fuel_saved * 2.3  # kg CO2 per liter
+        fuel_saved = total_vehicles * random.uniform(0.1, 0.3)
+        co2_saved = fuel_saved * 2.3
         
         return {
             "timestamp": datetime.now().isoformat(),
@@ -163,10 +150,10 @@ class TrafficSimulator:
                 "environmental_data": [
                     {
                         "intersection_id": INTERSECTION_ID,
-                        "simulation_id": "test_sim_001", 
+                        "simulation_id": "test_sim_001",
                         "co2_saved": co2_saved / 4,
                         "fuel_saved": fuel_saved / 4
-                    } for _ in range(4)  # One for each direction
+                    } for _ in range(4)
                 ],
                 "total_fuel_saved": round(fuel_saved, 2),
                 "total_co2_saved": round(co2_saved, 2)
@@ -198,31 +185,27 @@ class TrafficSimulator:
         try:
             url = f"{BACKEND_URL}{endpoint}"
             response = requests.post(url, json=data, timeout=5)
-            
             if response.status_code == 200:
                 print(f"✅ Posted to {endpoint} - Status: {response.status_code}")
                 return True
             else:
                 print(f"⚠️ Failed to post to {endpoint} - Status: {response.status_code}")
                 return False
-                
         except requests.exceptions.RequestException as e:
             print(f"❌ Error posting to {endpoint}: {e}")
             return False
-    
+
     def test_get_endpoint(self, endpoint: str) -> bool:
         """Test GET endpoint"""
         try:
             url = f"{BACKEND_URL}{endpoint}"
             response = requests.get(url, timeout=5)
-            
             if response.status_code == 200:
                 print(f"✅ GET {endpoint} - Status: {response.status_code}")
                 return True
             else:
                 print(f"⚠️ Failed GET {endpoint} - Status: {response.status_code}")
                 return False
-                
         except requests.exceptions.RequestException as e:
             print(f"❌ Error getting {endpoint}: {e}")
             return False
@@ -230,47 +213,24 @@ class TrafficSimulator:
     def run_simulation_cycle(self):
         """Run one simulation cycle"""
         cycle_start = datetime.now()
-        
-        # 1. Simulate AI decision making
         ai_decision = self.simulate_ai_decision()
-        
-        # 2. Generate live metrics
         live_metrics = self.generate_live_metrics()
-        
-        # 3. Generate signal timings
         signal_timings = self.generate_signal_timings()
         
-        # 4. Post data to backend
         print(f"\n🔄 Cycle {self.current_cycle} - {cycle_start.strftime('%H:%M:%S')}")
         print(f"🤖 AI Decision: {ai_decision['ai_decision']}")
         print(f"📊 Total Vehicles: {sum(lane['vehicle_count'] for lane in self.lanes.values())}")
         
-        # Test the endpoints that the frontend actually uses
         success_count = 0
-        
-        # Test GET live metrics (what frontend calls)
         if self.test_get_endpoint("/api/v1/dashboard/live-metrics"):
             success_count += 1
-            
-        # Test health endpoint
         if self.test_get_endpoint("/health"):
             success_count += 1
         
-        # Test simulation data ingestion (POST)
-        simulation_data = {
-            "data": {
-                "intersection_id": INTERSECTION_ID,
-                "timestamp": datetime.now().isoformat(),
-                "signals": signal_timings["signals"],
-                "ai_decision": ai_decision,
-                "metrics": live_metrics
-            }
-        }
-        
-        if self.post_to_backend("/api/v1/ingest/simulation", simulation_data):
-            success_count += 1
-            
-        # Show current signal states
+        self.display_status(success_count)
+
+    def display_status(self, success_count: int):
+        """Display current simulation status"""
         signal_states = []
         for lane_id, lane_data in self.lanes.items():
             light_emoji = "🟢" if lane_data["current_light"] == "green" else "🔴" if lane_data["current_light"] == "red" else "🟡"
@@ -279,9 +239,7 @@ class TrafficSimulator:
         print("🚦 Signal States:")
         for state in signal_states:
             print(f"   {state}")
-            
-        print(f"📡 Tested {success_count}/3 endpoints successfully")
-        
+        print(f"📡 Tested {success_count}/2 endpoints successfully")
         self.current_cycle += 1
 
     def start_simulation(self):
@@ -296,13 +254,12 @@ class TrafficSimulator:
             while True:
                 self.run_simulation_cycle()
                 time.sleep(UPDATE_INTERVAL)
-                
         except KeyboardInterrupt:
             print(f"\n🛑 Simulation stopped by user")
         except Exception as e:
             print(f"\n❌ Simulation error: {e}")
 
-def test_backend_connection():
+def test_backend_connection() -> bool:
     """Test if backend is available"""
     try:
         response = requests.get(f"{BACKEND_URL}/health", timeout=5)
@@ -321,11 +278,9 @@ if __name__ == "__main__":
     print("🚦 SIH Traffic Dashboard - Real-time Data Simulator")
     print("=" * 60)
     
-    # Test backend connection first
     if not test_backend_connection():
         print("\n🛑 Please start the backend server first!")
         exit(1)
     
-    # Create and start simulator
     simulator = TrafficSimulator()
     simulator.start_simulation()

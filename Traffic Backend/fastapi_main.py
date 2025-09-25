@@ -1,27 +1,47 @@
 # main.py - FastAPI application with REST endpoints
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query
+from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, validator
 from typing import List, Optional, Dict, Any
 import json
 import logging
 from datetime import datetime
+import random
+from threading import Timer
+from enum import Enum # Added for Enum types
 
 # Import our services and dependencies
 try:
     from database_config import get_db, get_db_context, DatabaseManager
     from analytics_service import AnalyticsService
-    from sqlalchemy_models import Base
+    from data_ingestion import ingestion_service  # Import the updated ingestion service
+    # Import necessary SQLAlchemy models
+    from sqlalchemy import text # Added for raw SQL execution if needed
     USE_REAL_DB = True
 except ImportError as e:
     logger.warning(f"Database modules not available: {e}. Using mock data.")
     USE_REAL_DB = False
 
-import random
-from datetime import datetime, timedelta
-
 # Initialize services
+from fastapi.middleware.cors import CORSMiddleware
+
+app = FastAPI(
+    title="Smart Traffic Signal Analytics API",
+    description="Backend API for AI-powered traffic signal simulation analytics",
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:8080", "http://localhost:5173"],  # Add your frontend URLs
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 if USE_REAL_DB:
     try:
         db_manager = DatabaseManager()
@@ -79,15 +99,6 @@ def generate_mock_environmental():
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("traffic_api")
 
-# Initialize FastAPI app
-app = FastAPI(
-    title="Smart Traffic Signal Analytics API",
-    description="Backend API for AI-powered traffic signal simulation analytics",
-    version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc"
-)
-
 # CORS middleware for frontend integration
 app.add_middleware(
     CORSMiddleware,
@@ -98,8 +109,75 @@ app.add_middleware(
 )
 
 # Pydantic models for API requests/responses
+class LightStatus(str, Enum):
+    RED = "RED"
+    GREEN = "GREEN"
+    YELLOW = "YELLOW"
+
+class CurrentPhase(BaseModel):
+    phase_id: int
+    active_directions: List[str]
+    status: LightStatus
+    remaining_time: int
+
+class VehicleCounts(BaseModel):
+    car: int = 0
+    bus: int = 0
+    truck: int = 0
+    bike: int = 0
+    rickshaw: int = 0
+
+class DirectionMetrics(BaseModel):
+    vehicle_counts: VehicleCounts
+    queue_length: int
+    vehicles_crossed: int
+    avg_wait_time: float
+
+class OverallMetrics(BaseModel):
+    total_vehicles_passed: int
+    avg_wait_time_all_sides: float
+    throughput: float
+    avg_speed: float
+    cycle_time: int
+
+
+class IngestedTrafficData(BaseModel):
+    simulation_id: str
+    timestamp: str  # Changed to string to match your data format
+    intersection_id: Optional[str] = "INT_001"
+    
+    # New format fields (your JSON structure) - all required
+    current_phase: CurrentPhase
+    direction_metrics: Dict[str, DirectionMetrics]
+    overall_metrics: OverallMetrics
+    
+    class Config:
+        # Allow extra fields for flexibility
+        extra = "allow"
+    
+    @validator('direction_metrics')
+    def validate_direction_metrics(cls, v):
+        """Validate that direction_metrics contains valid directions"""
+        if not v:
+            raise ValueError('direction_metrics is required and cannot be empty')
+        
+        valid_directions = {'north', 'south', 'east', 'west'}
+        for direction in v.keys():
+            if direction not in valid_directions:
+                raise ValueError(f'Invalid direction: {direction}. Must be one of {valid_directions}')
+        
+        return v
+    
+    def get_total_vehicle_counts(self) -> Dict[str, int]:
+        """Calculate total vehicle counts across all directions"""
+        total_counts = {}
+        for direction_data in self.direction_metrics.values():
+            for vehicle_type, count in direction_data.vehicle_counts.dict().items():
+                total_counts[vehicle_type] = total_counts.get(vehicle_type, 0) + count
+        return total_counts
+
 class SimulationIngestRequest(BaseModel):
-    data: Dict[Any, Any]
+    data: IngestedTrafficData # Updated to use the new IngestedTrafficData model
 
 class BatchIngestRequest(BaseModel):
     data_list: List[Dict[Any, Any]]
@@ -258,15 +336,28 @@ def generate_environmental():
 
 # Data ingestion endpoints
 @app.post("/api/v1/ingest/simulation")
-def ingest_simulation_data(request: SimulationIngestRequest):
+async def ingest_simulation_data(request: SimulationIngestRequest):
     """
-    Ingest single simulation data point.
+    Ingest single simulation data point using the updated ingestion service.
     """
     try:
-        return {
-            "message": "Data ingested successfully",
-            "result": {"status": "success", "data_id": "mock_id"}
-        }
+        if USE_REAL_DB:
+            # Use the updated ingestion service
+            result = await ingestion_service.ingest_simulation_data(request.data.dict())
+            
+            if result["status"] == "success":
+                return {
+                    "message": "Data ingested successfully",
+                    "result": result
+                }
+            else:
+                raise HTTPException(status_code=400, detail=f"Ingestion failed: {result.get('error', 'Unknown error')}")
+        else:
+            # Mock data ingestion
+            return {
+                "message": "Data ingested successfully (mock)",
+                "result": {"status": "success", "data_id": "mock_id"}
+            }
     except Exception as e:
         logger.error(f"Ingestion error: {e}")
         raise HTTPException(status_code=400, detail=f"Ingestion failed: {str(e)}")
@@ -341,6 +432,77 @@ async def get_performance_comparison():
         logger.error(f"Performance comparison error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+# Signal timing endpoints for real-time frontend
+@app.get("/api/v1/signals/timings")
+async def get_signal_timings(intersection_id: Optional[str] = Query("INT_001")):
+    """Get current signal timings and states for real-time display."""
+    try:
+        # This would typically come from your traffic control system
+        # For now, we'll simulate realistic signal timing data
+        import random
+        import time
+        
+        # Simulate 4-phase traffic signal cycle
+        cycle_time = 120  # Total cycle time in seconds
+        current_time = int(time.time()) % cycle_time
+        
+        # Define phases with realistic timing
+        phases = [
+            {"id": 0, "directions": ["north", "south"], "duration": 45, "start": 0},
+            {"id": 1, "directions": ["east", "west"], "duration": 40, "start": 45},
+            {"id": 2, "directions": ["north"], "duration": 20, "start": 85},  # Left turn
+            {"id": 3, "directions": ["east"], "duration": 15, "start": 105}   # Left turn
+        ]
+        
+        # Determine current phase
+        current_phase = None
+        for phase in phases:
+            phase_end = (phase["start"] + phase["duration"]) % cycle_time
+            if phase["start"] <= current_time < phase_end or (phase_end < phase["start"] and (current_time >= phase["start"] or current_time < phase_end)):
+                current_phase = phase
+                break
+        
+        if not current_phase:
+            current_phase = phases[0]  # Fallback
+        
+        # Calculate time remaining in current phase
+        time_in_phase = (current_time - current_phase["start"]) % cycle_time
+        time_remaining = current_phase["duration"] - time_in_phase
+        
+        # Generate signal data for each direction
+        signals = []
+        for direction in ["north", "south", "east", "west"]:
+            is_active = direction in current_phase["directions"]
+            
+            signals.append({
+                "lane_id": f"{direction[0]}-straight",
+                "direction": direction,
+                "type": "straight",
+                "current_light": "green" if is_active else "red",
+                "time_remaining": time_remaining if is_active else random.randint(15, 45),
+                "max_time": current_phase["duration"] if is_active else 45,
+                "vehicle_count": random.randint(5, 25),
+                "queue_length": random.randint(2, 12),
+                "avg_wait_time": random.uniform(10, 40)
+            })
+        
+        return {
+            "intersection_id": intersection_id,
+            "signals": signals,
+            "current_phase": {
+                "phase_id": current_phase["id"],
+                "active_directions": current_phase["directions"],
+                "time_remaining": time_remaining,
+                "cycle_time": cycle_time
+            },
+            "timestamp": time.time(),
+            "ai_status": "active"
+        }
+    
+    except Exception as e:
+        logger.error(f"Signal timings error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
 # Chart data endpoints optimized for frontend consumption
 @app.get("/api/v1/charts/wait-time-trend")
 async def get_wait_time_trend_data(
@@ -411,7 +573,8 @@ async def get_performance_scatter_data():
 async def clear_cache():
     """Clear internal caches for testing/debugging."""
     try:
-        ingestion_service.clear_cache()
+        if USE_REAL_DB:
+            ingestion_service.clear_cache()
         return {"message": "Cache cleared successfully"}
     
     except Exception as e:
@@ -446,17 +609,6 @@ async def internal_error_handler(request, exc):
     )
 
 # Startup and shutdown events
-# Add these imports at the top of the file
-from fastapi import FastAPI, HTTPException, Depends, BackgroundTasks, Query, WebSocket, WebSocketDisconnect
-import uuid
-import asyncio
-
-# Import our new services
-from redis_service import redis_service
-from websocket_service import websocket_manager
-from metrics_calculator import metrics_calculator
-
-# Add this after the app initialization
 @app.on_event("startup")
 async def startup_event():
     """Initialize services on application startup."""
@@ -470,14 +622,6 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Startup error: {e}")
 
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Cleanup connections on application shutdown."""
-    try:
-        await redis_service.disconnect()
-        logger.info("Redis connection closed")
-    except Exception as e:
-        logger.error(f"Shutdown error: {e}")
 @app.on_event("shutdown")
 async def shutdown_event():
     """Clean up resources on application shutdown."""
@@ -772,9 +916,6 @@ signal_states = {
 }
 
 # Background task to simulate signal changes
-import asyncio
-from threading import Timer
-
 def update_signal_states():
     """Update signal states every 2 seconds to simulate real traffic"""
     for intersection_id in signal_states:

@@ -12,7 +12,7 @@ from .models import (
 )
 from .database import get_db_context
 
-# Pydantic models for JSON validation
+# Updated Pydantic models for JSON validation to match new data structure
 class VehicleCountsModel(BaseModel):
     car: int = 0
     bus: int = 0
@@ -20,33 +20,34 @@ class VehicleCountsModel(BaseModel):
     bike: int = 0
     rickshaw: int = 0
 
-class SignalDataModel(BaseModel):
-    direction: str
-    vehicle_counts: VehicleCountsModel
-    emergency_vehicle_present: bool = False
-    signal_status: str
-    signal_timer: int
-    vehicles_crossed: int = 0
-    avg_wait_time: float = 0.0
-    green_time_allocated: Optional[int] = None
-    queue_length: Optional[int] = None
+class CurrentPhaseModel(BaseModel):
+    phase_id: int
+    active_directions: List[str]
+    status: str  # "GREEN", "RED", "YELLOW"
+    remaining_time: int
 
-class MetricsModel(BaseModel):
-    total_vehicles_passed: int = 0
-    avg_wait_time_all_sides: float = 0.0
-    throughput: float = 0.0
-    avg_speed: float = 0.0
-    fuel_saved: float = 0.0
-    co2_saved: float = 0.0
-    emergency_overrides: int = 0
-    cycle_time: Optional[int] = None
+class DirectionMetricsModel(BaseModel):
+    vehicle_counts: VehicleCountsModel
+    queue_length: int
+    vehicles_crossed: int
+    avg_wait_time: float
+
+class OverallMetricsModel(BaseModel):
+    total_vehicles_passed: int
+    avg_wait_time_all_sides: float
+    throughput: float
+    avg_speed: float
+    cycle_time: int
 
 class SimulationDataModel(BaseModel):
     simulation_id: str
     timestamp: str
     intersection_id: Optional[str] = "INT_001"  # Default intersection
-    signals: List[SignalDataModel]
-    metrics: MetricsModel
+    
+    # New format fields (your JSON structure) - all required
+    current_phase: CurrentPhaseModel
+    direction_metrics: Dict[str, DirectionMetricsModel]
+    overall_metrics: OverallMetricsModel
     
     @validator('timestamp')
     def validate_timestamp(cls, v):
@@ -55,6 +56,27 @@ class SimulationDataModel(BaseModel):
             return v
         except ValueError:
             raise ValueError('Invalid timestamp format')
+    
+    @validator('direction_metrics')
+    def validate_direction_metrics(cls, v):
+        """Validate that direction_metrics contains valid directions"""
+        if not v:
+            raise ValueError('direction_metrics is required and cannot be empty')
+        
+        valid_directions = {'north', 'south', 'east', 'west'}
+        for direction in v.keys():
+            if direction not in valid_directions:
+                raise ValueError(f'Invalid direction: {direction}. Must be one of {valid_directions}')
+        
+        return v
+    
+    def get_total_vehicle_counts(self) -> Dict[str, int]:
+        """Calculate total vehicle counts across all directions"""
+        total_counts = {}
+        for direction_data in self.direction_metrics.values():
+            for vehicle_type, count in direction_data.vehicle_counts.dict().items():
+                total_counts[vehicle_type] = total_counts.get(vehicle_type, 0) + count
+        return total_counts
 
 class DataIngestionService:
     """
@@ -64,7 +86,7 @@ class DataIngestionService:
     
     def __init__(self):
         self.logger = logging.getLogger("ingestion")
-        self.signal_cache = {}  # Cache for signal lookups
+        # Removed signal_cache for real-time performance
         self.emergency_coefficients = {
             'car': 0.8,      # Fuel savings coefficient per vehicle type
             'bus': 2.5,
@@ -76,13 +98,8 @@ class DataIngestionService:
     def _get_or_create_signal(self, db: Session, intersection_id: str, direction: str) -> Signal:
         """
         Get or create a signal for the given intersection and direction.
-        Uses caching to minimize database lookups.
+        No caching for real-time data freshness.
         """
-        cache_key = f"{intersection_id}_{direction}"
-        
-        if cache_key in self.signal_cache:
-            return self.signal_cache[cache_key]
-        
         # Check if signal exists
         signal = db.query(Signal).filter(
             Signal.intersection_id == intersection_id,
@@ -99,7 +116,6 @@ class DataIngestionService:
             db.add(signal)
             db.flush()  # Get the ID without committing
         
-        self.signal_cache[cache_key] = signal
         return signal
     
     def _ensure_simulation_exists(self, db: Session, simulation_id: str, mode: str = "ai") -> Simulation:
@@ -180,19 +196,23 @@ class DataIngestionService:
                 signal_states = []
                 traffic_data_records = []
                 
-                for signal_data in simulation_data.signals:
+                # Handle new format
+                for direction, direction_data in simulation_data.direction_metrics.items():
                     signal = self._get_or_create_signal(
-                        db, intersection_id, signal_data.direction
+                        db, intersection_id, direction
                     )
+                    
+                    # Determine signal status based on current phase
+                    signal_status = "GREEN" if direction in simulation_data.current_phase.active_directions else "RED"
                     
                     # Create signal state record
                     signal_state = SignalState(
                         simulation_id=simulation_data.simulation_id,
                         signal_id=signal.signal_id,
                         timestamp=timestamp,
-                        status=signal_data.signal_status,
-                        timer_remaining=signal_data.signal_timer,
-                        green_time_allocated=signal_data.green_time_allocated
+                        status=signal_status,
+                        timer_remaining=simulation_data.current_phase.remaining_time,
+                        green_time_allocated=simulation_data.overall_metrics.cycle_time // 4  # Assume equal distribution
                     )
                     signal_states.append(signal_state)
                     
@@ -201,11 +221,11 @@ class DataIngestionService:
                         simulation_id=simulation_data.simulation_id,
                         signal_id=signal.signal_id,
                         timestamp=timestamp,
-                        vehicle_counts=signal_data.vehicle_counts.dict(),
-                        emergency_vehicle_present=signal_data.emergency_vehicle_present,
-                        vehicles_crossed=signal_data.vehicles_crossed,
-                        avg_wait_time=signal_data.avg_wait_time,
-                        queue_length=signal_data.queue_length or 0
+                        vehicle_counts=direction_data.vehicle_counts.dict(),
+                        emergency_vehicle_present=False,  # Not provided in new format
+                        vehicles_crossed=direction_data.vehicles_crossed,
+                        avg_wait_time=direction_data.avg_wait_time,
+                        queue_length=direction_data.queue_length
                     )
                     traffic_data_records.append(traffic_record)
                 
@@ -213,14 +233,11 @@ class DataIngestionService:
                 db.add_all(signal_states)
                 db.add_all(traffic_data_records)
                 
-                # Calculate enhanced fuel and CO2 savings
-                total_vehicle_counts = {}
-                for signal_data in simulation_data.signals:
-                    for vehicle_type, count in signal_data.vehicle_counts.dict().items():
-                        total_vehicle_counts[vehicle_type] = total_vehicle_counts.get(vehicle_type, 0) + count
+                # Calculate enhanced fuel and CO2 savings using new format
+                total_vehicle_counts = simulation_data.get_total_vehicle_counts()
                 
                 enhanced_fuel_saved = self._calculate_fuel_savings(
-                    total_vehicle_counts, simulation_data.metrics.avg_wait_time_all_sides
+                    total_vehicle_counts, simulation_data.overall_metrics.avg_wait_time_all_sides
                 )
                 enhanced_co2_saved = self._calculate_co2_savings(enhanced_fuel_saved)
                 
@@ -229,34 +246,19 @@ class DataIngestionService:
                     simulation_id=simulation_data.simulation_id,
                     intersection_id=intersection_id,
                     timestamp=timestamp,
-                    total_vehicles_passed=simulation_data.metrics.total_vehicles_passed,
-                    avg_wait_time_all_sides=simulation_data.metrics.avg_wait_time_all_sides,
-                    throughput=simulation_data.metrics.throughput,
-                    avg_speed=simulation_data.metrics.avg_speed,
-                    fuel_saved=max(simulation_data.metrics.fuel_saved, enhanced_fuel_saved),
-                    co2_saved=max(simulation_data.metrics.co2_saved, enhanced_co2_saved),
-                    emergency_overrides=simulation_data.metrics.emergency_overrides,
-                    cycle_time=simulation_data.metrics.cycle_time
+                    total_vehicles_passed=simulation_data.overall_metrics.total_vehicles_passed,
+                    avg_wait_time_all_sides=simulation_data.overall_metrics.avg_wait_time_all_sides,
+                    throughput=simulation_data.overall_metrics.throughput,
+                    avg_speed=simulation_data.overall_metrics.avg_speed,
+                    fuel_saved=enhanced_fuel_saved,
+                    co2_saved=enhanced_co2_saved,
+                    emergency_overrides=0,  # Not provided in new format
+                    cycle_time=simulation_data.overall_metrics.cycle_time
                 )
                 db.add(performance_metric)
                 
-                # Handle emergency events
+                # No emergency events in new format
                 emergency_count = 0
-                for signal_data in simulation_data.signals:
-                    if signal_data.emergency_vehicle_present:
-                        emergency_event = EmergencyEvent(
-                            simulation_id=simulation_data.simulation_id,
-                            signal_id=self._get_or_create_signal(
-                                db, intersection_id, signal_data.direction
-                            ).signal_id,
-                            timestamp=timestamp,
-                            event_type='emergency_override',
-                            duration_seconds=signal_data.green_time_allocated,
-                            delay_reduction=max(0, 30 - signal_data.avg_wait_time),
-                            vehicles_affected=signal_data.vehicles_crossed
-                        )
-                        db.add(emergency_event)
-                        emergency_count += 1
                 
                 db.commit()
                 
@@ -307,9 +309,8 @@ class DataIngestionService:
         }
     
     def clear_cache(self):
-        """Clear the signal cache. Useful when intersection configuration changes."""
-        self.signal_cache = {}
-        self.logger.info("Signal cache cleared")
+        """No cache to clear - using real-time database lookups."""
+        self.logger.info("No cache to clear - using real-time lookups")
 
 # Global ingestion service instance
 ingestion_service = DataIngestionService()

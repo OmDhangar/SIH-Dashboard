@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { LaneData, TrafficLightState, ControlMode } from "./TrafficDashboard";
 import { LaneControl } from "./LaneControl";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Badge } from "@/components/ui/badge";
 import { 
   ArrowUp, 
   ArrowDown, 
@@ -16,9 +17,13 @@ import {
   Timer,
   PlayCircle,
   PauseCircle,
-  RefreshCw
+  RefreshCw,
+  Wifi,
+  WifiOff,
+  Clock
 } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useRealTimeTraffic } from "@/hooks/useRealTimeTraffic";
 
 interface EnhancedIntersectionViewProps {
   lanes: LaneData[];
@@ -36,9 +41,45 @@ export const EnhancedIntersectionView = ({
   const [phaseTime, setPhaseTime] = useState(30);
   const [cycleTime, setCycleTime] = useState(120);
   const [isTimingPaused, setIsTimingPaused] = useState(false);
+  const [realTimeLanes, setRealTimeLanes] = useState<LaneData[]>(lanes);
+
+  // Real-time traffic data hook
+  const { 
+    data: realTimeData, 
+    isLoading, 
+    error, 
+    isConnected, 
+    lastUpdate,
+    refreshData 
+  } = useRealTimeTraffic({ 
+    intersectionId: "INT_001",
+    intervalMs: 3000, // 3 seconds
+    autoStart: true
+  });
+
+  // Update lanes with real-time data
+  useEffect(() => {
+    if (realTimeData) {
+      const updatedLanes = lanes.map(lane => {
+        const realTimeSignal = realTimeData.signals.find(s => s.direction === lane.direction);
+        if (realTimeSignal) {
+          return {
+            ...lane,
+            currentLight: realTimeSignal.status.toLowerCase() as TrafficLightState,
+            timeRemaining: realTimeSignal.timeRemaining,
+            vehicleCount: realTimeSignal.vehicleCount
+          };
+        }
+        return lane;
+      });
+      setRealTimeLanes(updatedLanes);
+    } else {
+      setRealTimeLanes(lanes);
+    }
+  }, [realTimeData, lanes]);
 
   const getLanesByDirection = (direction: string) => 
-    lanes.filter(lane => lane.direction === direction);
+    realTimeLanes.filter(lane => lane.direction === direction);
 
   const getDirectionIcon = (direction: string) => {
     switch (direction) {
@@ -94,6 +135,73 @@ export const EnhancedIntersectionView = ({
             </div>
           </CardTitle>
         </CardHeader>
+      </Card>
+
+      {/* Real-time Status Header */}
+      <Card className="control-card">
+        <CardContent className="p-4">
+          <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center gap-2">
+              {isConnected ? (
+                <Wifi className="w-4 h-4 text-green-500" />
+              ) : (
+                <WifiOff className="w-4 h-4 text-red-500" />
+              )}
+              <span className="text-sm font-medium">
+                Real-time Data: {isConnected ? 'Connected' : 'Disconnected'}
+              </span>
+              {isLoading && <RefreshCw className="w-4 h-4 animate-spin text-blue-500" />}
+            </div>
+            
+            <div className="flex items-center gap-2">
+              {lastUpdate && (
+                <div className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <Clock className="w-3 h-3" />
+                  <span>{lastUpdate.toLocaleTimeString()}</span>
+                </div>
+              )}
+              <Button 
+                size="sm" 
+                variant="outline" 
+                onClick={refreshData}
+                className="h-6 px-2 text-xs"
+              >
+                <RefreshCw className="w-3 h-3" />
+              </Button>
+            </div>
+          </div>
+          
+          {error && (
+            <div className="text-xs text-red-600 bg-red-50 p-2 rounded border mb-3">
+              Error: {error}
+            </div>
+          )}
+          
+          {realTimeData && (
+            <div className="grid grid-cols-5 gap-2 text-xs">
+              <div className="text-center">
+                <div className="font-medium text-blue-600">{realTimeData.totalVehicles}</div>
+                <div className="text-muted-foreground">Total Vehicles</div>
+              </div>
+              <div className="text-center">
+                <div className="font-medium text-orange-600">{realTimeData.avgWaitTime.toFixed(1)}s</div>
+                <div className="text-muted-foreground">Avg Wait</div>
+              </div>
+              <div className="text-center">
+                <div className="font-medium text-green-600">{realTimeData.avgSpeed.toFixed(1)} km/h</div>
+                <div className="text-muted-foreground">Avg Speed</div>
+              </div>
+              <div className="text-center">
+                <div className="font-medium text-purple-600">{realTimeData.cycleTime}s</div>
+                <div className="text-muted-foreground">Cycle Time</div>
+              </div>
+              <div className="text-center">
+                <div className="font-medium text-teal-600">{realTimeData.fuelSaved.toFixed(1)}L</div>
+                <div className="text-muted-foreground">Fuel Saved</div>
+              </div>
+            </div>
+          )}
+        </CardContent>
       </Card>
 
       {/* Main Control Tabs */}

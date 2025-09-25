@@ -108,42 +108,72 @@ python scripts/example_usage.py
 
 ### Sample Data Format
 
-```json
 {
-  "simulation_id": "SIM_001", 
-  "timestamp": "2023-12-01T10:00:00Z",
-  "intersection_id": "INT_001",
-  "signals": [
-    {
-      "direction": "north",
-      "vehicle_counts": {
-        "car": 15,
-        "bus": 2, 
-        "truck": 1,
-        "bike": 3,
-        "rickshaw": 0
+  "data": {
+    "simulation_id": "SIM_001",
+    "timestamp": "2023-12-01T10:00:00Z",
+    "intersection_id": "INT_001",
+    "current_phase": {
+      "phase_id": 0,
+      "active_directions": ["east", "west"],
+      "status": "GREEN",
+      "remaining_time": 5
+    },
+    "direction_metrics": {
+      "east": {
+        "vehicle_counts": {
+          "car": 15,
+          "bus": 2,
+          "truck": 1,
+          "bike": 3
+        },
+        "queue_length": 8,
+        "vehicles_crossed": 12,
+        "avg_wait_time": 18.5
       },
-      "emergency_vehicle_present": false,
-      "signal_status": "GREEN",
-      "signal_timer": 25,
-      "vehicles_crossed": 12,
-      "avg_wait_time": 18.5,
-      "green_time_allocated": 45,
-      "queue_length": 4
+      "west": {
+        "vehicle_counts": {
+          "car": 10,
+          "bus": 1,
+          "truck": 2,
+          "bike": 5
+        },
+        "queue_length": 6,
+        "vehicles_crossed": 8,
+        "avg_wait_time": 22.3
+      },
+      "north": {
+        "vehicle_counts": {
+          "car": 8,
+          "bus": 0,
+          "truck": 1,
+          "bike": 2
+        },
+        "queue_length": 12,
+        "vehicles_crossed": 5,
+        "avg_wait_time": 35.2
+      },
+      "south": {
+        "vehicle_counts": {
+          "car": 12,
+          "bus": 3,
+          "truck": 0,
+          "bike": 4
+        },
+        "queue_length": 9,
+        "vehicles_crossed": 7,
+        "avg_wait_time": 28.7
+      }
+    },
+    "overall_metrics": {
+      "total_vehicles_passed": 45,
+      "avg_wait_time_all_sides": 22.9,
+      "throughput": 0.75,
+      "avg_speed": 28.5,
+      "cycle_time": 120
     }
-  ],
-  "metrics": {
-    "total_vehicles_passed": 45,
-    "avg_wait_time_all_sides": 22.9,
-    "throughput": 0.75,
-    "avg_speed": 28.5,
-    "fuel_saved": 3.2,
-    "co2_saved": 7.36,
-    "emergency_overrides": 1,
-    "cycle_time": 120
   }
 }
-```
 
 ## 🏗️ Architecture
 

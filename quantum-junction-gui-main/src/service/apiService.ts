@@ -1,28 +1,42 @@
 import axios from 'axios';
 
-const BASE_URL = 'http://localhost:8000';
+// Use environment variable or fallback to localhost
+const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 const api = axios.create({
-  baseURL: BASE_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
-  timeout: 10000,
+    baseURL: BASE_URL,
+    headers: {
+        'Content-Type': 'application/json',
+    },
+    withCredentials: false,  // Changed from true to false
+    timeout: 10000,
 });
 
-// Add error handling interceptor
+// Remove the withCredentials interceptor since we set it in the config
 api.interceptors.response.use(
-  response => response,
-  error => {
-    if (error.response) {
-      console.error('API Error:', error.response.status, error.response.data);
-    } else if (error.request) {
-      console.error('Network Error:', error.request);
-    } else {
-      console.error('Error:', error.message);
+    response => response,
+    error => {
+        if (error.response) {
+            console.error('API Error:', error.response.status, error.response.data);
+            // Handle specific error codes
+            switch (error.response.status) {
+                case 404:
+                    console.error('API endpoint not found');
+                    break;
+                case 401:
+                    console.error('Unauthorized access');
+                    break;
+                case 500:
+                    console.error('Server error');
+                    break;
+            }
+        } else if (error.request) {
+            console.error('Network Error - No response received');
+        } else {
+            console.error('Error:', error.message);
+        }
+        return Promise.reject(error);
     }
-    return Promise.reject(error);
-  }
 );
 
 // Legacy interfaces for compatibility with existing frontend
