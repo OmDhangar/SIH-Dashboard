@@ -11,6 +11,10 @@ import random
 from threading import Timer
 from enum import Enum # Added for Enum types
 
+# Configure logging first
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
 # Import our services and dependencies
 try:
     from database_config import get_db, get_db_context, DatabaseManager
@@ -22,6 +26,20 @@ try:
 except ImportError as e:
     logger.warning(f"Database modules not available: {e}. Using mock data.")
     USE_REAL_DB = False
+
+# Import WebSocket integration
+try:
+    from websocket_integration import create_websocket_integration, enhance_and_publish_traffic_data
+    from redis_service import redis_service
+    WEBSOCKET_ENABLED = True
+    websocket_integration = None
+    logger.info("WebSocket integration modules loaded successfully")
+except ImportError as e:
+    logger.warning(f"WebSocket modules not available: {e}. WebSocket features disabled.")
+    WEBSOCKET_ENABLED = False
+    redis_service = None
+    websocket_integration = None
+    enhance_and_publish_traffic_data = None
 
 # Initialize services
 from fastapi.middleware.cors import CORSMiddleware
@@ -36,7 +54,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8080", "http://localhost:5173"],  # Add your frontend URLs
+    allow_origins=["http://localhost:8080", "http://localhost:5173","http://127.0.0.1:5173", "http://127.0.0.1:8080"],  # Add your frontend URLs
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -49,6 +67,11 @@ if USE_REAL_DB:
     except Exception as e:
         logger.error(f"Failed to initialize services: {e}")
         USE_REAL_DB = False
+
+# Initialize WebSocket integration
+websocket_integration = None
+if WEBSOCKET_ENABLED:
+    websocket_integration = create_websocket_integration(app)
 
 # Fallback mock functions
 def generate_mock_wait_times():
@@ -151,6 +174,9 @@ class IngestedTrafficData(BaseModel):
     direction_metrics: Dict[str, DirectionMetrics]
     overall_metrics: OverallMetrics
     
+    # Optional realtime_status field for WebSocket integration
+    realtime_status: Optional[Dict[str, Any]] = None
+    
     class Config:
         # Allow extra fields for flexibility
         extra = "allow"
@@ -165,6 +191,45 @@ class IngestedTrafficData(BaseModel):
         for direction in v.keys():
             if direction not in valid_directions:
                 raise ValueError(f'Invalid direction: {direction}. Must be one of {valid_directions}')
+        
+        return v
+    
+    @validator('realtime_status')
+    def validate_realtime_status(cls, v):
+        """Validate realtime_status structure if provided"""
+        if v is None:
+            return v
+        
+        # Check required top-level keys
+        required_keys = ['current_phase', 'directions']
+        for key in required_keys:
+            if key not in v:
+                raise ValueError(f'realtime_status missing required key: {key}')
+        
+        # Validate current_phase structure
+        current_phase = v['current_phase']
+        phase_keys = ['phase_id', 'active_directions', 'remaining_time']
+        for key in phase_keys:
+            if key not in current_phase:
+                raise ValueError(f'realtime_status.current_phase missing required key: {key}')
+        
+        # Validate directions structure
+        directions = v['directions']
+        valid_directions = {'north', 'south', 'east', 'west'}
+        valid_signals = {'GREEN', 'RED', 'YELLOW'}
+        
+        for direction in valid_directions:
+            if direction not in directions:
+                raise ValueError(f'realtime_status.directions missing direction: {direction}')
+            
+            direction_data = directions[direction]
+            if 'signal_status' not in direction_data:
+                raise ValueError(f'realtime_status.directions.{direction} missing signal_status')
+            if 'remaining_time' not in direction_data:
+                raise ValueError(f'realtime_status.directions.{direction} missing remaining_time')
+            
+            if direction_data['signal_status'] not in valid_signals:
+                raise ValueError(f'Invalid signal_status for {direction}: {direction_data["signal_status"]}. Must be one of {valid_signals}')
         
         return v
     
@@ -339,25 +404,50 @@ def generate_environmental():
 async def ingest_simulation_data(request: SimulationIngestRequest):
     """
     Ingest single simulation data point using the updated ingestion service.
+    Also publishes realtime updates via WebSocket if enabled.
     """
     try:
+        # Convert request data to dictionary
+        traffic_data = request.data.dict()
+        intersection_id = traffic_data.get("intersection_id", "INT_001")
+        
         if USE_REAL_DB:
             # Use the updated ingestion service
-            result = await ingestion_service.ingest_simulation_data(request.data.dict())
+            result = await ingestion_service.ingest_simulation_data(traffic_data)
             
-            if result["status"] == "success":
-                return {
-                    "message": "Data ingested successfully",
-                    "result": result
-                }
-            else:
+            if result["status"] != "success":
                 raise HTTPException(status_code=400, detail=f"Ingestion failed: {result.get('error', 'Unknown error')}")
+        
+        # Publish WebSocket update if enabled
+        if WEBSOCKET_ENABLED and websocket_integration and enhance_and_publish_traffic_data:
+            try:
+                # Enhance data with realtime status and publish
+                enhanced_data = await enhance_and_publish_traffic_data(intersection_id, traffic_data)
+                logger.debug(f"Published WebSocket update for intersection {intersection_id}")
+            except Exception as ws_error:
+                logger.warning(f"WebSocket publishing failed: {ws_error}")
+                # Don't fail the entire request if WebSocket publishing fails
+        
+        # Return success response
+        if USE_REAL_DB:
+            return {
+                "message": "Data ingested successfully",
+                "result": result,
+                "websocket_published": WEBSOCKET_ENABLED,
+                "intersection_id": intersection_id
+            }
         else:
             # Mock data ingestion
             return {
                 "message": "Data ingested successfully (mock)",
-                "result": {"status": "success", "data_id": "mock_id"}
+                "result": {"status": "success", "data_id": "mock_id"},
+                "websocket_published": WEBSOCKET_ENABLED,
+                "intersection_id": intersection_id
             }
+            
+    except HTTPException:
+        # Re-raise HTTP exceptions
+        raise
     except Exception as e:
         logger.error(f"Ingestion error: {e}")
         raise HTTPException(status_code=400, detail=f"Ingestion failed: {str(e)}")
@@ -612,26 +702,59 @@ async def internal_error_handler(request, exc):
 @app.on_event("startup")
 async def startup_event():
     """Initialize services on application startup."""
+    global websocket_integration
+    
     try:
-        # Initialize Redis connection
-        redis_connected = await redis_service.connect()
-        if not redis_connected:
-            logger.error("Failed to connect to Redis")
+        # Initialize Redis connection if available
+        if WEBSOCKET_ENABLED and redis_service:
+            redis_connected = await redis_service.connect()
+            if not redis_connected:
+                logger.error("Failed to connect to Redis")
+            else:
+                logger.info("Redis connection established")
         else:
-            logger.info("Redis connection established")
+            logger.info("Redis service not available - WebSocket features disabled")
+        
+        # Initialize WebSocket integration if available
+        if WEBSOCKET_ENABLED and create_websocket_integration:
+            try:
+                websocket_integration = create_websocket_integration(app)
+                if websocket_integration:
+                    websocket_initialized = await websocket_integration.initialize()
+                    if websocket_initialized:
+                        logger.info("WebSocket integration initialized successfully")
+                    else:
+                        logger.error("Failed to initialize WebSocket integration")
+                else:
+                    logger.warning("WebSocket integration could not be created")
+            except Exception as ws_error:
+                logger.error(f"WebSocket initialization error: {ws_error}")
+                websocket_integration = None
+        else:
+            logger.info("WebSocket integration not available")
+        
     except Exception as e:
         logger.error(f"Startup error: {e}")
 
 @app.on_event("shutdown")
 async def shutdown_event():
     """Clean up resources on application shutdown."""
-    # Disconnect from Redis
-    await redis_service.disconnect()
-    
-    # Stop the metrics calculator
-    await metrics_calculator.stop()
-    
-    logger.info("All services shut down successfully")
+    try:
+        # Clean up WebSocket integration
+        if WEBSOCKET_ENABLED and websocket_integration:
+            await websocket_integration.cleanup()
+        
+        # Disconnect from Redis
+        if WEBSOCKET_ENABLED and redis_service:
+            await redis_service.disconnect()
+        
+        # Stop the metrics calculator if it exists
+        if 'metrics_calculator' in globals():
+            await metrics_calculator.stop()
+        
+        logger.info("All services shut down successfully")
+    except Exception as e:
+        logger.error(f"Shutdown error: {e}")
 
 # Add this function to process traffic updates from Redis
 async def process_traffic_update(message: Dict[str, Any]):
